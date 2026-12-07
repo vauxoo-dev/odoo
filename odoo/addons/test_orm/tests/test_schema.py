@@ -1,3 +1,4 @@
+from odoo import models
 from odoo.fields import Domain
 from odoo.tests import common
 from odoo.tools.translate import FIELD_TRANSLATE
@@ -727,6 +728,64 @@ class TestSchema(common.TransactionCase):
         """, ['%very_very_very_very_long_field_name%'])
         nb_field_index, = self.env.cr.fetchone()
         self.assertEqual(nb_field_index, 2)
+
+    def _apply_index(self, definition, *, unique=False):
+        """ Apply a table object declared on the fly on ``test_orm.category``
+        and return the oid, the definition and the comment of the index. """
+        model = self.env['test_orm.category']
+        index = (models.UniqueIndex if unique else models.Index)(definition)
+        index.name = 'index_comment'
+        index.apply_to_database(model)
+        self.env.cr.execute("""
+            SELECT c.oid, i.indexdef, d.description
+              FROM pg_class c
+              JOIN pg_indexes i ON i.indexname = c.relname
+              LEFT JOIN pg_description d ON d.objoid = c.oid
+             WHERE c.relname = 'test_orm_category_index_comment'
+        """)
+        return self.env.cr.fetchone()
+
+    def test_22_index_reformatted_is_kept(self):
+        """ An index whose declaration only changed in case or spacing is not
+        rebuilt, whereas it would be slow on a large table. """
+        oid, __, __ = self._apply_index("(name, color) WHERE color IN (1, 2)")
+        new_oid, __, __ = self._apply_index("(name,color)   where color in (1,2)")
+        self.assertEqual(new_oid, oid, "the index must not be rebuilt")
+
+        oid, __, __ = self._apply_index("(name, color)", unique=True)
+        new_oid, __, __ = self._apply_index("( name , color )", unique=True)
+        self.assertEqual(new_oid, oid, "the unique index must not be rebuilt")
+
+    def test_23_index_different_definition_is_rebuilt(self):
+        """ An index whose declaration changed is rebuilt. """
+        oid, indexdef, __ = self._apply_index("(name)")
+        self.assertNotIn("color", indexdef)
+
+        # different columns
+        new_oid, indexdef, comment = self._apply_index("(name, color)")
+        self.assertNotEqual(new_oid, oid)
+        self.assertIn("color", indexdef)
+        self.assertEqual(comment, "INDEX (name, color)")
+
+        # different literal: the case inside a string is meaningful
+        oid, __, __ = self._apply_index("(name) WHERE name = 'a'")
+        new_oid, __, __ = self._apply_index("(name) WHERE name = 'A'")
+        self.assertNotEqual(new_oid, oid)
+
+        # not unique -> unique
+        oid = new_oid
+        new_oid, indexdef, __ = self._apply_index("(name)", unique=True)
+        self.assertNotEqual(new_oid, oid)
+        self.assertIn("UNIQUE", indexdef)
+
+    def test_24_index_without_comment_is_kept(self):
+        """ An index without a comment is never touched (support may have tweaked it). """
+        oid, __, __ = self._apply_index("(name)")
+        self.env.cr.execute("COMMENT ON INDEX test_orm_category_index_comment IS NULL")
+        new_oid, indexdef, comment = self._apply_index("(name, color)")
+        self.assertEqual(new_oid, oid)
+        self.assertNotIn("color", indexdef)
+        self.assertIsNone(comment)
 
     def test_one2many_domain(self):
         model = self.env['test_orm.inverse_m2o_ref']

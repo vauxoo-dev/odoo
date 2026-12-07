@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import typing
 
 from odoo.tools import sql
@@ -21,6 +22,24 @@ if typing.TYPE_CHECKING:
         str
         | Callable[[Registry], str]
     )
+
+
+_QUOTED_RE = re.compile(r"""('(?:[^']|'')*'|"(?:[^"]|"")*")""")
+
+
+def _normalize_definition(definition: str) -> str:
+    """ Return the definition without the differences that never change the
+    meaning of the SQL: case and spacing outside of string literals and quoted
+    identifiers. When in doubt the text is returned as is, so two different
+    definitions are never considered equal.
+    """
+    if '$' in definition:  # dollar-quoted string: do not guess where it ends
+        return definition
+    parts = _QUOTED_RE.split(definition)
+    for index in range(0, len(parts), 2):  # odd parts are the quoted ones
+        part = re.sub(r'\s*([(),])\s*', r'\1', parts[index].lower())
+        parts[index] = re.sub(r'\s+', ' ', part)
+    return ''.join(parts).strip()
 
 
 class TableObject:
@@ -159,6 +178,10 @@ class Index(TableObject):
         if db_comment == definition or (not db_comment and db_definition):
             # keep when the definition matches the comment in the database
             # or if we have an index without a comment (this is used by support to tweak indexes)
+            return
+        if db_comment and _normalize_definition(db_comment) == _normalize_definition(definition):
+            # the declaration was only reformatted: the index is the same, and
+            # rebuilding it is slow on a large table and blocks it meanwhile
             return
 
         if db_definition:
